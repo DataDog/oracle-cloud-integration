@@ -35,4 +35,14 @@ locals {
     }
   }
   request_data = jsonencode(local.json_object)
+
+  # Settings register_tenancy.sh reads from its environment (vault flow only).
+  registration_env = {
+    DD_SITE           = var.datadog_site
+    TENANCY_OCID      = var.tenancy_ocid
+    API_KEY_SECRET_ID = var.api_key_secret_id
+    APP_KEY_SECRET_ID = var.app_key_secret_id
+    SECRETS_REGION    = var.home_region
+    CLIENT_ID         = var.client_id
+  }
 }

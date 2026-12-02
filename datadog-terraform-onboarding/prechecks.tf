@@ -102,8 +102,13 @@ data "external" "check_resources_in_state" {
   program = ["bash", "-c", <<-EOT
     STATE=$(terraform state list 2>/dev/null)
     VAULT_EXISTS="false"
+    RESTAPI_REGISTRATION="false"
+    VAULT_REGISTRATION="false"
     echo "$STATE" | grep -q "oci_kms_vault\." && VAULT_EXISTS="true"
-    echo "{\"vault_exists\": \"$VAULT_EXISTS\"}"
+    # Which tenancy registration an earlier apply created (see key_source.tf).
+    echo "$STATE" | grep -q 'restapi_object\.datadog_tenancy_integration' && RESTAPI_REGISTRATION="true"
+    echo "$STATE" | grep -q 'terraform_data\.vault_registration' && VAULT_REGISTRATION="true"
+    echo "{\"vault_exists\": \"$VAULT_EXISTS\", \"restapi_registration\": \"$RESTAPI_REGISTRATION\", \"vault_registration\": \"$VAULT_REGISTRATION\"}"
   EOT
   ]
 }

@@ -240,12 +240,11 @@ variables:
       The vault can have any name and be in any compartment. The stack never reads the keys' values into Terraform: the forwarders and the registration with Datadog read them from the vault at run time.
       You need <code>read secret-bundles</code> on both secrets, and <strong>Enable per-region Vaults</strong> must be off. Changing an existing install between this and typing the keys is not supported yet.
       <strong>To recover a previous install</strong> (uncommon), fill in both key fields and use this field as follows. Reuse an existing datadog-vault in the <strong>home region</strong> instead of creating a new one.
-      This field is a fallback for the home region only: set it only when you are hitting a vault-quota error and want to re-use the previous datadog-vault's key and secret.
+      This field is a fallback for the home region only: set it only when you are hitting a vault-quota error and want to re-use the previous datadog-vault's secret.
       When per-region vaults are enabled, this reused home-region vault is also what a non-home region falls back to if that region itself has no vault quota.
       <strong>Before setting this, you must:</strong>
       1. Cancel the deletion of the existing datadog-vault (restores it to ACTIVE).
-      2. Cancel the deletion of the datadog-key inside that vault (also a 7-day window).
-      3. Cancel the deletion of the DatadogAPIKey secret inside that vault (restores it to ACTIVE).
+      2. Cancel the deletion of the DatadogAPIKey secret inside that vault (restores it to ACTIVE).
       The existing DatadogAPIKey secret is reused as-is — its stored content is the API key the forwarder reads. We do NOT create a new secret, because OCI holds a secret name for the full pending-deletion window and a duplicate would be rejected. When set, the vault-quota precheck is skipped because no vault is created.
       Leave blank for normal installs.
     required: false

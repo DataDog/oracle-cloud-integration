@@ -3,13 +3,18 @@ output "api_key_secret_id" {
   value       = local.reuse_vault ? local.existing_secret_id : oci_vault_secret.api_key[0].id
 }
 
+output "app_key_secret_id" {
+  description = "OCID of the ACTIVE DatadogAppKey secret in the reused vault, or null (not created on the create path)"
+  value       = local.existing_secret_ids["DatadogAppKey"]
+}
+
 output "vault_id" {
   description = "The OCID of the datadog-vault (created or reused)"
   value       = local.vault_id
 }
 
 output "key_id" {
-  description = "The OCID of the datadog-key (created or reused)"
+  description = "The OCID of the datadog-key (created path only; null when reusing a vault)"
   value       = local.key_id
 }
 

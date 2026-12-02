@@ -13,14 +13,13 @@ terraform {
 }
 
 locals {
-  # When the customer reuses an existing vault (e.g. a prior datadog-vault is in
-  # PENDING_DELETION and vault quota is exhausted), we read the vault, its key,
-  # AND the API-key secret via data sources instead of creating them. The secret
-  # is reused as-is — we do NOT create a new one — because OCI holds a secret
-  # name for the entire pending-deletion window (~30 days), so a fresh secret
-  # of the same name would be rejected as a duplicate. Reusing the existing
-  # ACTIVE secret avoids that collision. The customer must cancel the deletion
-  # of the vault, the key, AND the secret so all three are usable.
+  # When the customer reuses an existing vault (a prior datadog-vault being
+  # recovered, or the customer's own vault holding the Datadog keys), we read
+  # the vault and its secrets via data sources instead of creating them. The
+  # DatadogAPIKey secret is reused as-is — we do NOT create a new one — because
+  # OCI holds a secret name for the entire pending-deletion window (~30 days),
+  # so a fresh secret of the same name would be rejected as a duplicate. Nothing
+  # is written to a reused vault, so neither its name nor its keys matter.
   reuse_vault = var.existing_home_region_vault_id != null && var.existing_home_region_vault_id != ""
 }
 
@@ -30,58 +29,36 @@ data "oci_kms_vault" "existing" {
   vault_id = var.existing_home_region_vault_id
 }
 
-# Reuse path: find the existing datadog-key inside the reused vault. The key is
-# looked up by display name on the vault's management endpoint. We scope the
-# lookup to the compartment the reused vault actually lives in (read from the
-# vault data source) rather than var.compartment_id, so the Terraform layer
-# matches the precheck's validate_existing_vault (which derives the compartment
-# from the vault itself). In the documented flow both compartments coincide —
-# the OCID points at a vault in the Datadog compartment this stack manages —
-# but deriving it from the vault keeps the two layers consistent even if a
-# customer points existing_home_region_vault_id at a vault in another compartment.
-data "oci_kms_keys" "existing" {
-  count               = local.reuse_vault ? 1 : 0
-  compartment_id      = data.oci_kms_vault.existing[0].compartment_id
-  management_endpoint = data.oci_kms_vault.existing[0].management_endpoint
-}
-
-# Reuse path: find the existing DatadogAPIKey secret in the vault. We reuse the
-# ACTIVE one as-is; the validation provisioner below enforces that one exists.
-# compartment_id is taken from the reused vault for the same reason as
-# oci_kms_keys.existing above.
+# Reuse path: list the vault's secrets once (metadata only, never their
+# content) and pick DatadogAPIKey and DatadogAppKey below. compartment_id is
+# taken from the reused vault rather than var.compartment_id, matching the
+# precheck's validate_existing_vault, so a vault in another compartment works.
 data "oci_vault_secrets" "existing" {
   count          = local.reuse_vault ? 1 : 0
   compartment_id = data.oci_kms_vault.existing[0].compartment_id
   vault_id       = data.oci_kms_vault.existing[0].id
-  name           = "DatadogAPIKey"
 }
 
 locals {
   # Resolve the vault OCID from whichever path is active.
   vault_id = local.reuse_vault ? data.oci_kms_vault.existing[0].id : oci_kms_vault.datadog_vault[0].id
-  # The reused key's OCID is the first key named datadog-key in the vault that
-  # is ENABLED. try() keeps an empty filtered list from throwing at plan time;
-  # the apply-time validation provisioner surfaces a clear message instead.
-  existing_key_id = local.reuse_vault ? try(
-    [for k in data.oci_kms_keys.existing[0].keys : k.id if k.display_name == "datadog-key" && k.state == "ENABLED"][0],
-    null
-  ) : null
-  key_id = local.reuse_vault ? local.existing_key_id : oci_kms_key.datadog_key[0].id
-  # The reused secret's OCID is the first DatadogAPIKey secret in the vault
-  # that is ACTIVE. try() guards the [0] index the same way as existing_key_id.
-  existing_secret_id = local.reuse_vault ? try(
-    [for s in data.oci_vault_secrets.existing[0].secrets : s.id if s.state == "ACTIVE"][0],
-    null
-  ) : null
+  key_id   = local.reuse_vault ? null : oci_kms_key.datadog_key[0].id
+  # OCID of the ACTIVE secret with each name in the reused vault, or null.
+  # try() keeps an empty filtered list from throwing at plan time; the
+  # validation provisioner below (and the callers' checks) give a clear message.
+  existing_secret_ids = {
+    for name in ["DatadogAPIKey", "DatadogAppKey"] : name => local.reuse_vault ? try(
+      [for s in data.oci_vault_secrets.existing[0].secrets : s.id if s.secret_name == name && s.state == "ACTIVE"][0],
+      null
+    ) : null
+  }
+  existing_secret_id = local.existing_secret_ids["DatadogAPIKey"]
 }
 
 # Validate that the reused vault is usable before we rely on it: the vault must
-# be ACTIVE, named datadog-vault, contain an ENABLED datadog-key, AND contain an
-# ACTIVE DatadogAPIKey secret. When the customer supplies their own vault for
-# the Datadog keys (require_datadog_names = false), only ACTIVE and the
-# DatadogAPIKey secret are required: any vault name works, and no key is needed
-# because this path never creates a secret in the vault. Fails the apply early with a clear message
-# instead of a downstream index-out-of-bounds or a failed forwarder.
+# be ACTIVE AND contain an ACTIVE DatadogAPIKey secret. Fails the apply early
+# with a clear message instead of a downstream index-out-of-bounds or a failed
+# forwarder.
 resource "null_resource" "existing_vault_validation" {
   count = local.reuse_vault ? 1 : 0
 
@@ -90,28 +67,15 @@ resource "null_resource" "existing_vault_validation" {
     on_failure = fail
     command    = <<-EOT
       VAULT_STATE='${data.oci_kms_vault.existing[0].state}'
-      VAULT_NAME='${data.oci_kms_vault.existing[0].display_name}'
       if [ "$VAULT_STATE" != "ACTIVE" ]; then
         echo "ERROR: existing_home_region_vault_id '${var.existing_home_region_vault_id}' is in state '$VAULT_STATE', not ACTIVE."
-        echo "Cancel the deletion of the existing datadog-vault to restore it to ACTIVE, then re-apply."
-        exit 1
-      fi
-      if [ "${var.require_datadog_names}" = "true" ] && [ "$VAULT_NAME" != "datadog-vault" ]; then
-        echo "ERROR: existing_home_region_vault_id '${var.existing_home_region_vault_id}' is named '$VAULT_NAME', not 'datadog-vault'."
-        echo "existing_home_region_vault_id must point at a vault created by a previous Datadog install."
-        exit 1
-      fi
-      KEY_ID='${local.existing_key_id == null ? "" : local.existing_key_id}'
-      if [ "${var.require_datadog_names}" = "true" ] && { [ -z "$KEY_ID" ] || [ "$KEY_ID" = "null" ]; }; then
-        echo "ERROR: existing_home_region_vault_id '${var.existing_home_region_vault_id}' was reused, but no ENABLED key named 'datadog-key' was found inside it."
-        echo "Either cancel the deletion of the existing datadog-key, or unset existing_home_region_vault_id to create a fresh vault."
+        echo "Cancel the deletion of the vault to restore it to ACTIVE, then re-apply."
         exit 1
       fi
       SECRET_ID='${local.existing_secret_id == null ? "" : local.existing_secret_id}'
-      if [ -z "$SECRET_ID" ] || [ "$SECRET_ID" = "null" ]; then
+      if [ -z "$SECRET_ID" ]; then
         echo "ERROR: existing_home_region_vault_id '${var.existing_home_region_vault_id}' was reused, but no ACTIVE secret named 'DatadogAPIKey' was found inside it."
-        echo "Cancel the deletion of the existing DatadogAPIKey secret to restore it to ACTIVE, then re-apply."
-        echo "The existing secret is reused as-is (its stored content is the API key the forwarder reads)."
+        echo "Create it with your Datadog API key as its content, or cancel the deletion of the existing DatadogAPIKey secret to restore it to ACTIVE, then re-apply."
         exit 1
       fi
       echo "✅ Reusing existing vault ${var.existing_home_region_vault_id} and DatadogAPIKey secret $SECRET_ID"

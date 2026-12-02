@@ -30,14 +30,16 @@ variable "datadog_api_key" {
   type        = string
   description = "The API key for sending message to datadog endpoints. Leave empty, together with datadog_app_key, to read both keys from the vault in existing_home_region_vault_id."
   sensitive   = true
-  default     = null
+  default     = ""
+  nullable    = false
 }
 
 variable "datadog_app_key" {
   type        = string
   description = "The APP key for establishing integration with Datadog. Leave empty, together with datadog_api_key, to read both keys from the vault in existing_home_region_vault_id."
   sensitive   = true
-  default     = null
+  default     = ""
+  nullable    = false
 }
 
 variable "datadog_site" {
@@ -136,12 +138,11 @@ variable "existing_home_region_vault_id" {
       The vault must be ACTIVE and hold two ACTIVE secrets, DatadogAPIKey and DatadogAppKey, whose contents are the Datadog API key and application key. The vault may have any name and be in any compartment. Terraform looks up only the secrets' OCIDs, never their contents, so no key value is saved in the stack variables or the Terraform state: the forwarders read DatadogAPIKey at run time, and the tenancy is registered with Datadog by a script that reads both secrets at run time. The user running the stack needs 'read secret-bundles' on both secrets, and enable_regional_vaults must be off. Switching an existing install between this mode and raw keys is not supported yet.
 
     Recovering a previous install (datadog_api_key and datadog_app_key set):
-      This is a home-region-only escape hatch for the case where a prior install's home-region vault is in PENDING_DELETION and the tenancy has no spare virtual-vault-count quota to create another. Set it only when you are hitting that quota error and want to re-use the previous datadog-vault's key and secret.
+      This is a home-region-only escape hatch for the case where a prior install's home-region vault is in PENDING_DELETION and the tenancy has no spare virtual-vault-count quota to create another. Set it only when you are hitting that quota error and want to re-use the previous datadog-vault's secret.
 
     Prerequisites the customer must perform first:
       1. Cancel the deletion of the existing datadog-vault (restores it to ACTIVE).
-      2. Cancel the deletion of the datadog-key inside that vault (also a 7-day window).
-      3. Cancel the deletion of the DatadogAPIKey secret inside that vault (restores it to ACTIVE).
+      2. Cancel the deletion of the DatadogAPIKey secret inside that vault (restores it to ACTIVE).
 
     The existing DatadogAPIKey secret is reused as-is — its stored content is the API key the forwarder reads. We do NOT create a new secret, because OCI holds a secret name for the full pending-deletion window and a duplicate would be rejected. When this is set, the vault-quota check in pre_check.py is skipped (the apply does not create a vault).
 

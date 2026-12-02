@@ -23,12 +23,6 @@ variable "datadog_api_key" {
 
 variable "existing_home_region_vault_id" {
   type        = string
-  description = "OCID of an existing home-region datadog-vault to reuse instead of creating a new one. Set this when a prior home-region vault is in PENDING_DELETION and vault quota is exhausted; the customer must cancel the deletion of the vault, the datadog-key, and the DatadogAPIKey secret so all three are usable. The existing DatadogAPIKey secret is reused as-is (its stored content is the API key the forwarder reads) — no new secret is created, because OCI holds a secret name for the full pending-deletion window. When non-null, the vault, key, and secret are read via data sources and never created."
+  description = "OCID of an existing home-region vault to reuse instead of creating datadog-vault: either a prior datadog-vault being recovered (cancel the deletion of the vault and of its DatadogAPIKey secret first) or the customer's own vault holding the Datadog keys. It must be ACTIVE and hold an ACTIVE DatadogAPIKey secret, which is reused as-is (its stored content is the API key the forwarder reads); no secret is created, because OCI holds a secret name for the full pending-deletion window. When non-null, the vault and its secrets are read via data sources and never created."
   default     = null
-}
-
-variable "require_datadog_names" {
-  type        = bool
-  description = "On the reuse path, require the vault to be named datadog-vault and to contain an ENABLED datadog-key. True for recovering a previous Datadog install; false when the customer supplies their own vault holding the Datadog keys."
-  default     = true
 }

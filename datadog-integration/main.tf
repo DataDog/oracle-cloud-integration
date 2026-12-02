@@ -234,7 +234,6 @@ module "kms" {
   compartment_id                = module.compartment.id
   datadog_api_key               = var.datadog_api_key
   existing_home_region_vault_id = var.existing_home_region_vault_id
-  require_datadog_names         = !local.keys_from_vault
   tags                          = local.tags
   defined_tags                  = local.defined_tags
 }
@@ -281,8 +280,6 @@ module "integration" {
     restapi = restapi
   }
   count                           = local.is_current_region_home_region ? 1 : 0
-  datadog_api_key                 = var.datadog_api_key
-  datadog_app_key                 = var.datadog_app_key
   datadog_site                    = var.datadog_site
   home_region                     = local.home_region_name
   tenancy_ocid                    = var.tenancy_ocid
@@ -296,6 +293,6 @@ module "integration" {
   defined_tags                    = local.defined_tags
   keys_from_vault                 = local.keys_from_vault
   api_key_secret_id               = local.keys_from_vault ? module.kms[0].api_key_secret_id : null
-  app_key_secret_id               = local.app_key_secret_id
-  client_id                       = "oci-orm-stack"
+  app_key_secret_id               = local.keys_from_vault ? module.kms[0].app_key_secret_id : null
+  client_id                       = local.datadog_client_id
 }

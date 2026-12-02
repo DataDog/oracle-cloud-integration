@@ -2,20 +2,6 @@
 #         Variables for Datadog API
 #*************************************
 
-variable "datadog_api_key" {
-  type        = string
-  description = "The API key for identifying the Datadog org. Null in the vault flow."
-  sensitive   = true
-  default     = null
-}
-
-variable "datadog_app_key" {
-  type        = string
-  description = "The APP key for establishing integration with Datadog. Null in the vault flow."
-  sensitive   = true
-  default     = null
-}
-
 variable "keys_from_vault" {
   type        = bool
   description = "When true, register the tenancy with register_tenancy.sh, which reads the Datadog keys from the vault secrets below at run time, instead of with the restapi provider."
