@@ -77,7 +77,10 @@ locals {
 
 # Validate that the reused vault is usable before we rely on it: the vault must
 # be ACTIVE, named datadog-vault, contain an ENABLED datadog-key, AND contain an
-# ACTIVE DatadogAPIKey secret. Fails the apply early with a clear message
+# ACTIVE DatadogAPIKey secret. When the customer supplies their own vault for
+# the Datadog keys (require_datadog_names = false), only ACTIVE and the
+# DatadogAPIKey secret are required: any vault name works, and no key is needed
+# because this path never creates a secret in the vault. Fails the apply early with a clear message
 # instead of a downstream index-out-of-bounds or a failed forwarder.
 resource "null_resource" "existing_vault_validation" {
   count = local.reuse_vault ? 1 : 0
@@ -93,25 +96,25 @@ resource "null_resource" "existing_vault_validation" {
         echo "Cancel the deletion of the existing datadog-vault to restore it to ACTIVE, then re-apply."
         exit 1
       fi
-      if [ "$VAULT_NAME" != "datadog-vault" ]; then
+      if [ "${var.require_datadog_names}" = "true" ] && [ "$VAULT_NAME" != "datadog-vault" ]; then
         echo "ERROR: existing_home_region_vault_id '${var.existing_home_region_vault_id}' is named '$VAULT_NAME', not 'datadog-vault'."
         echo "existing_home_region_vault_id must point at a vault created by a previous Datadog install."
         exit 1
       fi
-      KEY_ID='${local.existing_key_id}'
-      if [ -z "$KEY_ID" ] || [ "$KEY_ID" = "null" ]; then
+      KEY_ID='${local.existing_key_id == null ? "" : local.existing_key_id}'
+      if [ "${var.require_datadog_names}" = "true" ] && { [ -z "$KEY_ID" ] || [ "$KEY_ID" = "null" ]; }; then
         echo "ERROR: existing_home_region_vault_id '${var.existing_home_region_vault_id}' was reused, but no ENABLED key named 'datadog-key' was found inside it."
         echo "Either cancel the deletion of the existing datadog-key, or unset existing_home_region_vault_id to create a fresh vault."
         exit 1
       fi
-      SECRET_ID='${local.existing_secret_id}'
+      SECRET_ID='${local.existing_secret_id == null ? "" : local.existing_secret_id}'
       if [ -z "$SECRET_ID" ] || [ "$SECRET_ID" = "null" ]; then
         echo "ERROR: existing_home_region_vault_id '${var.existing_home_region_vault_id}' was reused, but no ACTIVE secret named 'DatadogAPIKey' was found inside it."
         echo "Cancel the deletion of the existing DatadogAPIKey secret to restore it to ACTIVE, then re-apply."
         echo "The existing secret is reused as-is (its stored content is the API key the forwarder reads)."
         exit 1
       fi
-      echo "✅ Reusing existing vault ${var.existing_home_region_vault_id}, datadog-key $KEY_ID, and DatadogAPIKey secret $SECRET_ID"
+      echo "✅ Reusing existing vault ${var.existing_home_region_vault_id} and DatadogAPIKey secret $SECRET_ID"
     EOT
   }
 }

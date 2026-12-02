@@ -261,7 +261,7 @@ resource "oci_identity_policy" "dynamic_group" {
   compartment_id = var.tenancy_id
   description    = "[DO NOT REMOVE] Policy for connector hubs and forwarding functions"
   name           = var.dg_policy_name
-  statements = [
+  statements = concat([
     "Allow dynamic-group id ${oci_identity_domains_dynamic_resource_group.service_connector.ocid} to read log-content in tenancy",
     "Allow dynamic-group id ${oci_identity_domains_dynamic_resource_group.service_connector.ocid} to read metrics in tenancy",
     "Allow dynamic-group id ${oci_identity_domains_dynamic_resource_group.service_connector.ocid} to use fn-function in compartment id ${var.compartment_id}",
@@ -270,7 +270,14 @@ resource "oci_identity_policy" "dynamic_group" {
     "Allow dynamic-group id ${oci_identity_domains_dynamic_resource_group.forwarding_function.ocid} to manage object-family in compartment id ${var.compartment_id} where target.bucket.name=/dd-*/",
     "Allow dynamic-group id ${oci_identity_domains_dynamic_resource_group.service_connector.ocid} to use stream-pull in compartment id ${var.compartment_id} where target.resource.tag.DatadogManaged.marker = 'true'",
     "Allow any-user to use stream-push in compartment id ${var.compartment_id} where all {request.principal.type = 'eventrule', target.resource.tag.DatadogManaged.marker = 'true'}"
-  ]
+    ],
+    # The forwarders read DatadogAPIKey from a vault the customer supplied,
+    # which can be outside the Datadog compartment.
+    var.api_key_vault_id != null ? [
+      "Allow dynamic-group id ${oci_identity_domains_dynamic_resource_group.forwarding_function.ocid} to read secret-bundles in tenancy where target.vault.id = '${var.api_key_vault_id}'"
+    ] : []
+  )
+
   freeform_tags = var.tags
   defined_tags  = var.defined_tags
 }

@@ -17,6 +17,7 @@ variableGroups:
     variables:
       - ${datadog_app_key}
       - ${datadog_api_key}
+      - ${existing_home_region_vault_id}
       - ${datadog_site}
       - ${logs_enabled}
       - ${events_collection_enabled}
@@ -33,9 +34,6 @@ variableGroups:
   - title: "(Optional) Enable multi-region vaults"
     variables:
       - ${enable_regional_vaults}
-  - title: "(Optional) Reuse an existing home-region vault"
-    variables:
-      - ${existing_home_region_vault_id}
   - title: "(Optional) Advanced configuration"
     variables:
       - ${show_advanced_options}
@@ -105,7 +103,8 @@ variables:
     type: string
     description: |
       The API key for sending messages to Datadog endpoints. See <a href="https://docs.datadoghq.com/account_management/api-app-keys/" target="_blank">Datadog API Key</a> for more information.
-    required: true
+      Leave this and the Application Key empty to read both keys from an OCI Vault instead (see <strong>Vault with Datadog Keys</strong> below), so they are not saved as stack variables.
+    required: false
     sensitive: true
     password: true
     confirmation: true
@@ -115,7 +114,8 @@ variables:
     type: string
     description: |
       The Application key for creating and updating an integration with Datadog. See <a href="https://docs.datadoghq.com/account_management/api-app-keys/" target="_blank">Datadog Application Key</a> for more information.
-    required: true
+      Leave this and the API Key empty to read both keys from an OCI Vault instead (see <strong>Vault with Datadog Keys</strong> below).
+    required: false
     sensitive: true
     password: true
     confirmation: true
@@ -232,10 +232,14 @@ variables:
     default: false
 
   existing_home_region_vault_id:
-    title: Existing Home-Region Vault OCID (reuse)
+    title: Vault with Datadog Keys (OCID)
     type: string
     description: |
-      <strong>This is uncommon.</strong> Reuse an existing datadog-vault in the <strong>home region</strong> instead of creating a new one.
+      OCID of an existing vault in the <strong>home region</strong> to read the Datadog keys from. Leave blank for normal installs.
+      <strong>To keep your keys out of the stack:</strong> leave the API Key and Application Key fields empty, and point this at a vault holding two ACTIVE secrets, <code>DatadogAPIKey</code> and <code>DatadogAppKey</code>, whose contents are your Datadog API key and application key.
+      The vault can have any name and be in any compartment. The stack never reads the keys' values into Terraform: the forwarders and the registration with Datadog read them from the vault at run time.
+      You need <code>read secret-bundles</code> on both secrets, and <strong>Enable per-region Vaults</strong> must be off. Changing an existing install between this and typing the keys is not supported yet.
+      <strong>To recover a previous install</strong> (uncommon), fill in both key fields and use this field as follows. Reuse an existing datadog-vault in the <strong>home region</strong> instead of creating a new one.
       This field is a fallback for the home region only: set it only when you are hitting a vault-quota error and want to re-use the previous datadog-vault's key and secret.
       When per-region vaults are enabled, this reused home-region vault is also what a non-home region falls back to if that region itself has no vault quota.
       <strong>Before setting this, you must:</strong>

@@ -27,14 +27,16 @@ variable "current_user_ocid" {
 
 variable "datadog_api_key" {
   type        = string
-  description = "The API key for sending message to datadog endpoints"
+  description = "The API key for sending message to datadog endpoints. Leave unset, together with datadog_app_key, to read both keys from the vault in existing_home_region_vault_id."
   sensitive   = true
+  default     = null
 }
 
 variable "datadog_app_key" {
   type        = string
-  description = "The APP key for establishing integration with Datadog"
+  description = "The APP key for establishing integration with Datadog. Leave unset, together with datadog_api_key, to read both keys from the vault in existing_home_region_vault_id."
   sensitive   = true
+  default     = null
 }
 
 variable "datadog_site" {
@@ -121,7 +123,13 @@ variable "enable_regional_vaults" {
 variable "existing_home_region_vault_id" {
   type        = string
   description = <<-EOT
-    OCID of an existing datadog-vault in the home region to reuse instead of creating a new one. This is a home-region-only escape hatch for the case where a prior install's home-region vault is in PENDING_DELETION and the tenancy has no spare virtual-vault-count quota to create another. Set it only when you are hitting that quota error and want to re-use the previous datadog-vault's key and secret.
+    OCID of an existing vault in the home region to read the Datadog keys from, instead of creating a new datadog-vault. It is used in one of two ways, depending on whether datadog_api_key and datadog_app_key are set.
+
+    Keys from the vault (datadog_api_key and datadog_app_key unset):
+      The vault must be ACTIVE and hold two ACTIVE secrets, DatadogAPIKey and DatadogAppKey, whose contents are the Datadog API key and application key. The vault may have any name and be in any compartment. Terraform looks up only the secrets' OCIDs, never their contents, so no key value is saved in the Terraform state: the forwarders read DatadogAPIKey at run time, and the tenancy is registered with Datadog by a script that reads both secrets at run time with the OCI CLI. The user running Terraform needs 'read secret-bundles' on both secrets, and enable_regional_vaults must be off. Switching an existing install between this mode and raw keys is not supported yet.
+
+    Recovering a previous install (datadog_api_key and datadog_app_key set):
+      This is a home-region-only escape hatch for the case where a prior install's home-region vault is in PENDING_DELETION and the tenancy has no spare virtual-vault-count quota to create another. Set it only when you are hitting that quota error and want to re-use the previous datadog-vault's key and secret.
 
     Prerequisites the customer must perform first:
       1. Cancel the deletion of the existing datadog-vault (restores it to ACTIVE).

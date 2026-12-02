@@ -193,6 +193,7 @@ module "kms" {
   compartment_id                = module.compartment.id
   datadog_api_key               = var.datadog_api_key
   existing_home_region_vault_id = var.existing_home_region_vault_id
+  require_datadog_names         = !local.keys_from_vault
   tags                          = local.tags
   defined_tags                  = local.defined_tags
 }
@@ -216,6 +217,7 @@ module "auth" {
   dg_fn_name         = local.dg_fn_name
   dg_policy_name     = local.dg_policy_name
   subscribed_regions = local.subscribed_regions_list
+  api_key_vault_id   = local.keys_from_vault ? var.existing_home_region_vault_id : null
 }
 
 module "key" {
@@ -247,6 +249,10 @@ module "integration" {
   logs_only                       = var.logs_only
   events_collection_enabled       = var.events_collection_enabled
   defined_tags                    = local.defined_tags
+  keys_from_vault                 = local.keys_from_vault
+  api_key_secret_id               = local.keys_from_vault ? module.kms.api_key_secret_id : null
+  app_key_secret_id               = local.app_key_secret_id
+  client_id                       = "terraform-advanced-onboarding"
 }
 
 

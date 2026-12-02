@@ -405,6 +405,7 @@ resource "terraform_data" "prechecks_complete" {
     terraform_data.validate_vault_quota,
     terraform_data.validate_compartment_immutability,
     terraform_data.validate_user_group_immutability,
+    terraform_data.datadog_key_source_validation,
   ]
 }
 

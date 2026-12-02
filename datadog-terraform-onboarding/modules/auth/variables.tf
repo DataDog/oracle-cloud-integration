@@ -85,3 +85,9 @@ variable "subscribed_regions" {
   type        = list(string)
 }
 
+
+variable "api_key_vault_id" {
+  description = "OCID of a customer-supplied vault holding the DatadogAPIKey secret. When set, the forwarding functions are allowed to read secret bundles from it, since it can be outside the Datadog compartment."
+  type        = string
+  default     = null
+}

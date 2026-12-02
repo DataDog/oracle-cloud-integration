@@ -190,7 +190,7 @@ resource "null_resource" "region_intersection_info" {
 }
 
 resource "null_resource" "precheck_marker" {
-  depends_on = [null_resource.region_intersection_info]
+  depends_on = [null_resource.region_intersection_info, terraform_data.datadog_key_source_validation]
 
   provisioner "local-exec" {
     when       = create
@@ -211,7 +211,8 @@ resource "null_resource" "precheck_marker" {
         --domain-display-name '${local.domain_display_name}' \
         --idcs-endpoint '${local.idcs_endpoint}' \
         --compartment-id '${var.compartment_id != null ? var.compartment_id : ""}' \
-        --existing-home-region-vault-id '${var.existing_home_region_vault_id != null ? var.existing_home_region_vault_id : ""}'
+        --existing-home-region-vault-id '${var.existing_home_region_vault_id != null ? var.existing_home_region_vault_id : ""}' \
+        --keys-from-vault '${local.keys_from_vault}'
     EOT
   }
 }
@@ -233,6 +234,7 @@ module "kms" {
   compartment_id                = module.compartment.id
   datadog_api_key               = var.datadog_api_key
   existing_home_region_vault_id = var.existing_home_region_vault_id
+  require_datadog_names         = !local.keys_from_vault
   tags                          = local.tags
   defined_tags                  = local.defined_tags
 }
@@ -257,6 +259,7 @@ module "auth" {
   dg_policy_name     = local.dg_policy_name
   defined_tags       = local.defined_tags
   subscribed_regions = local.subscribed_regions_list
+  api_key_vault_id   = local.keys_from_vault ? var.existing_home_region_vault_id : null
 }
 
 module "key" {
@@ -291,4 +294,8 @@ module "integration" {
   logs_only                       = var.logs_only
   events_collection_enabled       = var.events_collection_enabled
   defined_tags                    = local.defined_tags
+  keys_from_vault                 = local.keys_from_vault
+  api_key_secret_id               = local.keys_from_vault ? module.kms[0].api_key_secret_id : null
+  app_key_secret_id               = local.app_key_secret_id
+  client_id                       = "oci-orm-stack"
 }
