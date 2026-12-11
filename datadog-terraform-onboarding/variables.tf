@@ -27,7 +27,7 @@ variable "current_user_ocid" {
 
 variable "datadog_api_key" {
   type        = string
-  description = "The API key for sending message to datadog endpoints. Leave empty when datadog_keys_vault_id is set."
+  description = "The API key for sending message to datadog endpoints. Leave empty to read the keys from the vault in existing_home_region_vault_id."
   sensitive   = true
   default     = ""
   nullable    = false
@@ -35,20 +35,10 @@ variable "datadog_api_key" {
 
 variable "datadog_app_key" {
   type        = string
-  description = "The APP key for establishing integration with Datadog. Leave empty when datadog_keys_vault_id is set."
+  description = "The APP key for establishing integration with Datadog. Leave empty to read the keys from the vault in existing_home_region_vault_id."
   sensitive   = true
   default     = ""
   nullable    = false
-}
-
-variable "datadog_keys_vault_id" {
-  type        = string
-  description = <<-EOT
-    OCID of a vault in the home region (any name, any compartment) that holds the Datadog keys, as an alternative to datadog_api_key and datadog_app_key. The vault must hold two ACTIVE secrets in its own compartment: DatadogAPIKey (your Datadog API key) and DatadogAppKey (your Datadog application key).
-
-    When set, leave datadog_api_key and datadog_app_key empty. Terraform only looks up the two secrets' OCIDs, so the key values never enter the Terraform variables, plan or state: the forwarders read DatadogAPIKey when they run, and modules/integration/register_tenancy.sh reads both secrets with the OCI CLI to register the tenancy with Datadog (and to remove it on destroy). No Datadog vault is created, and enable_regional_vaults must stay off.
-  EOT
-  default     = null
 }
 
 variable "datadog_site" {
@@ -135,16 +125,13 @@ variable "enable_regional_vaults" {
 variable "existing_home_region_vault_id" {
   type        = string
   description = <<-EOT
-    OCID of an existing datadog-vault in the home region to reuse instead of creating a new one. This is a home-region-only escape hatch for the case where a prior install's home-region vault is in PENDING_DELETION and the tenancy has no spare virtual-vault-count quota to create another. Set it only when you are hitting that quota error and want to re-use the previous datadog-vault's key and secret.
+    OCID of an existing vault in the home region. What it is used for depends on whether datadog_api_key and datadog_app_key are set:
 
-    Prerequisites the customer must perform first:
-      1. Cancel the deletion of the existing datadog-vault (restores it to ACTIVE).
-      2. Cancel the deletion of the datadog-key inside that vault (also a 7-day window).
-      3. Cancel the deletion of the DatadogAPIKey secret inside that vault (restores it to ACTIVE).
+    1. Keys NOT set (vault flow): the vault holds the Datadog keys, so they never enter the Terraform variables, plan or state. It can have any name and be in any compartment, and must hold two ACTIVE secrets in its own compartment: DatadogAPIKey (your Datadog API key) and DatadogAppKey (your Datadog application key). Terraform only looks up their OCIDs; the forwarders read DatadogAPIKey when they run, and modules/integration/register_tenancy.sh reads both with the OCI CLI to register the tenancy with Datadog (and remove it on destroy). No vault is created, and enable_regional_vaults must stay off.
 
-    The existing DatadogAPIKey secret is reused as-is — its stored content is the API key the forwarder reads. We do NOT create a new secret, because OCI holds a secret name for the full pending-deletion window and a duplicate would be rejected. When this is set, the vault-quota precondition in prechecks.tf is skipped (the apply does not create a vault).
+    2. Keys set (recovery): reuse a previous install's datadog-vault instead of creating a new one, for when that vault is in PENDING_DELETION and the tenancy has no spare virtual-vault-count quota. First cancel the deletion of the datadog-vault, of the datadog-key inside it, and of its DatadogAPIKey secret. The existing DatadogAPIKey secret is reused as-is (OCI holds a secret name for the full pending-deletion window, so a new one would be rejected). Regional vaults still fall back to this vault when their own quota is exhausted.
 
-    Only the home-region vault (module.kms) is reused via this variable. Regional vaults (modules/regional-stacks) are unaffected and still fall back to the home-region vault — the reused one when this is set — when their own quota is exhausted.
+    Either way no vault is created, so the vault-quota precheck is skipped. Leave blank for normal installs.
   EOT
   default     = null
 }

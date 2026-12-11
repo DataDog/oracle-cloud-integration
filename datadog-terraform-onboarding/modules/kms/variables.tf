@@ -11,7 +11,7 @@ variable "tags" {
 
 variable "datadog_api_key" {
   type        = string
-  description = "The API key for sending message to datadog endpoints. Empty when keys_vault_id is set."
+  description = "The API key for sending message to datadog endpoints. Empty when keys_from_vault is true."
   sensitive   = true
   default     = ""
 }
@@ -28,8 +28,8 @@ variable "existing_home_region_vault_id" {
   default     = null
 }
 
-variable "keys_vault_id" {
-  type        = string
-  description = "OCID of a customer vault in the home region holding ACTIVE DatadogAPIKey and DatadogAppKey secrets. When set, nothing is created and only the secrets' OCIDs are looked up."
-  default     = null
+variable "keys_from_vault" {
+  type        = bool
+  description = "True when no Datadog keys were passed in and existing_home_region_vault_id holds them (DatadogAPIKey and DatadogAppKey). Then nothing is created and only the secrets' OCIDs are looked up. False keeps the recovery meaning of existing_home_region_vault_id."
+  default     = false
 }

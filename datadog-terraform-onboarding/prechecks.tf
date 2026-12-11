@@ -136,9 +136,9 @@ resource "terraform_data" "validate_vault_quota" {
       # created, so quota is irrelevant. The empty-string check mirrors the kms
       # module's reuse_vault predicate so that
       # existing_home_region_vault_id="" does NOT bypass this check while still
-      # taking the create path. Also skipped in the vault flow
-      # (datadog_keys_vault_id), which creates no vault either.
-      condition     = (var.existing_home_region_vault_id != null && var.existing_home_region_vault_id != "") || local.keys_from_vault || local.datadog_realm != "oc1" || try(data.oci_limits_resource_availability.vault_quota[0].available, 0) >= 1 || data.external.check_resources_in_state.result.vault_exists == "true"
+      # taking the create path. This covers both meanings of the variable
+      # (recovery and the vault flow); neither creates a vault.
+      condition     = (var.existing_home_region_vault_id != null && var.existing_home_region_vault_id != "") || local.datadog_realm != "oc1" || try(data.oci_limits_resource_availability.vault_quota[0].available, 0) >= 1 || data.external.check_resources_in_state.result.vault_exists == "true"
       error_message = <<-EOF
         ╔═══════════════════════════════════════════════════════════════════════════════════╗
         ║                         VAULT QUOTA EXHAUSTED ERROR                               ║

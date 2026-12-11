@@ -21,13 +21,17 @@ locals {
   # of the same name would be rejected as a duplicate. Reusing the existing
   # ACTIVE secret avoids that collision. The customer must cancel the deletion
   # of the vault, the key, AND the secret so all three are usable.
-  reuse_vault = var.existing_home_region_vault_id != null && var.existing_home_region_vault_id != ""
-
-  # When the customer keeps the Datadog keys in their own vault
-  # (datadog_keys_vault_id), we only look up the OCIDs of its DatadogAPIKey and
-  # DatadogAppKey secrets. Nothing is created and no secret content is read, so
-  # no key value ends up in the Terraform state.
-  keys_from_vault = var.keys_vault_id != null && var.keys_vault_id != ""
+  #
+  # existing_home_region_vault_id has two meanings, decided by the caller from
+  # whether the Datadog keys were passed in (var.keys_from_vault):
+  #   - keys passed in: the recovery path above (reuse_vault), unchanged.
+  #   - no keys: the vault holds the customer's Datadog keys (keys_from_vault).
+  #     We only look up the OCIDs of its DatadogAPIKey and DatadogAppKey
+  #     secrets. Nothing is created and no secret content is read, so no key
+  #     value ends up in the Terraform state. Any vault name works.
+  vault_given     = var.existing_home_region_vault_id != null && var.existing_home_region_vault_id != ""
+  reuse_vault     = local.vault_given && !var.keys_from_vault
+  keys_from_vault = local.vault_given && var.keys_from_vault
 
   # Create datadog-vault, datadog-key and DatadogAPIKey only when no vault is
   # supplied.
@@ -37,12 +41,12 @@ locals {
 # Keys-vault path: the customer's vault holding DatadogAPIKey and DatadogAppKey.
 data "oci_kms_vault" "keys" {
   count    = local.keys_from_vault ? 1 : 0
-  vault_id = var.keys_vault_id
+  vault_id = var.existing_home_region_vault_id
 
   lifecycle {
     postcondition {
       condition     = self.state == "ACTIVE"
-      error_message = "datadog_keys_vault_id points at a vault that is not ACTIVE."
+      error_message = "existing_home_region_vault_id points at a vault that is not ACTIVE. With no datadog_api_key and datadog_app_key, it must be an ACTIVE home-region vault holding your Datadog keys."
     }
   }
 }
@@ -60,7 +64,7 @@ data "oci_vault_secrets" "keys" {
         for name in ["DatadogAPIKey", "DatadogAppKey"] :
         anytrue([for s in self.secrets : s.secret_name == name && s.state == "ACTIVE"])
       ])
-      error_message = "The vault in datadog_keys_vault_id must hold ACTIVE secrets named DatadogAPIKey and DatadogAppKey, in the vault's own compartment, with your Datadog API key and application key as their content."
+      error_message = "No datadog_api_key or datadog_app_key was given, so the Datadog keys are read from the vault in existing_home_region_vault_id. That vault must hold ACTIVE secrets named DatadogAPIKey and DatadogAppKey, in the vault's own compartment, with your Datadog API key and application key as their content. If you are instead recovering a previous datadog-vault, also set datadog_api_key and datadog_app_key."
     }
   }
 }
