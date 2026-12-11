@@ -10,8 +10,8 @@ By default the Datadog API key and application key are passed as `datadog_api_ke
 2. In that vault, and in the vault's own compartment, create two secrets with your keys as plain-text content:
    - `DatadogAPIKey`: your Datadog API key
    - `DatadogAppKey`: your Datadog application key
-3. Leave `datadog_api_key` and `datadog_app_key` unset, and set `datadog_keys_vault_id` to the vault's OCID.
-4. Keep `enable_regional_vaults` off and `existing_home_region_vault_id` unset. Every region's forwarders read the API key from this vault.
+3. Leave `datadog_api_key` and `datadog_app_key` unset, and set `existing_home_region_vault_id` to the vault's OCID. Leaving the keys out is what selects this flow; with the keys set, `existing_home_region_vault_id` keeps its other meaning (reusing a previous install's `datadog-vault`).
+4. Keep `enable_regional_vaults` off. Every region's forwarders read the API key from this vault.
 
 The OCI CLI must be installed and configured (it already is for the rest of this module), using the profile in `config_file_profile`. The user running Terraform needs:
 

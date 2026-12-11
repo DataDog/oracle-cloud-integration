@@ -193,7 +193,7 @@ module "kms" {
   compartment_id                = module.compartment.id
   datadog_api_key               = var.datadog_api_key
   existing_home_region_vault_id = var.existing_home_region_vault_id
-  keys_vault_id                 = local.keys_from_vault ? var.datadog_keys_vault_id : null
+  keys_from_vault               = local.keys_from_vault
   tags                          = local.tags
   defined_tags                  = local.defined_tags
 }
