@@ -102,8 +102,13 @@ data "external" "check_resources_in_state" {
   program = ["bash", "-c", <<-EOT
     STATE=$(terraform state list 2>/dev/null)
     VAULT_EXISTS="false"
+    RESTAPI_REGISTRATION="false"
+    VAULT_REGISTRATION="false"
     echo "$STATE" | grep -q "oci_kms_vault\." && VAULT_EXISTS="true"
-    echo "{\"vault_exists\": \"$VAULT_EXISTS\"}"
+    # Which tenancy registration an earlier apply created (see key_source.tf).
+    echo "$STATE" | grep -q 'restapi_object\.datadog_tenancy_integration' && RESTAPI_REGISTRATION="true"
+    echo "$STATE" | grep -q 'terraform_data\.vault_registration' && VAULT_REGISTRATION="true"
+    echo "{\"vault_exists\": \"$VAULT_EXISTS\", \"restapi_registration\": \"$RESTAPI_REGISTRATION\", \"vault_registration\": \"$VAULT_REGISTRATION\"}"
   EOT
   ]
 }
@@ -131,7 +136,8 @@ resource "terraform_data" "validate_vault_quota" {
       # created, so quota is irrelevant. The empty-string check mirrors the kms
       # module's reuse_vault predicate so that
       # existing_home_region_vault_id="" does NOT bypass this check while still
-      # taking the create path.
+      # taking the create path. This covers both meanings of the variable
+      # (recovery and the vault flow); neither creates a vault.
       condition     = (var.existing_home_region_vault_id != null && var.existing_home_region_vault_id != "") || local.datadog_realm != "oc1" || try(data.oci_limits_resource_availability.vault_quota[0].available, 0) >= 1 || data.external.check_resources_in_state.result.vault_exists == "true"
       error_message = <<-EOF
         ╔═══════════════════════════════════════════════════════════════════════════════════╗
@@ -405,6 +411,7 @@ resource "terraform_data" "prechecks_complete" {
     terraform_data.validate_vault_quota,
     terraform_data.validate_compartment_immutability,
     terraform_data.validate_user_group_immutability,
+    terraform_data.datadog_key_source_validation,
   ]
 }
 
