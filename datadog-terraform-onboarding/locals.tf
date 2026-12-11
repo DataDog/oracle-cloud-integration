@@ -1,4 +1,8 @@
 locals {
+  # Client-ID header on every Datadog API call: the restapi provider and
+  # register_tenancy.sh.
+  datadog_client_id = "terraform-advanced-onboarding"
+
   tags = {
     ownedby = "datadog"
   }

@@ -22,6 +22,47 @@ locals {
   # ACTIVE secret avoids that collision. The customer must cancel the deletion
   # of the vault, the key, AND the secret so all three are usable.
   reuse_vault = var.existing_home_region_vault_id != null && var.existing_home_region_vault_id != ""
+
+  # When the customer keeps the Datadog keys in their own vault
+  # (datadog_keys_vault_id), we only look up the OCIDs of its DatadogAPIKey and
+  # DatadogAppKey secrets. Nothing is created and no secret content is read, so
+  # no key value ends up in the Terraform state.
+  keys_from_vault = var.keys_vault_id != null && var.keys_vault_id != ""
+
+  # Create datadog-vault, datadog-key and DatadogAPIKey only when no vault is
+  # supplied.
+  create_vault = !local.reuse_vault && !local.keys_from_vault
+}
+
+# Keys-vault path: the customer's vault holding DatadogAPIKey and DatadogAppKey.
+data "oci_kms_vault" "keys" {
+  count    = local.keys_from_vault ? 1 : 0
+  vault_id = var.keys_vault_id
+
+  lifecycle {
+    postcondition {
+      condition     = self.state == "ACTIVE"
+      error_message = "datadog_keys_vault_id points at a vault that is not ACTIVE."
+    }
+  }
+}
+
+# Keys-vault path: list the vault's secrets (metadata only; listing never
+# returns secret content). The secrets are expected in the vault's compartment.
+data "oci_vault_secrets" "keys" {
+  count          = local.keys_from_vault ? 1 : 0
+  compartment_id = data.oci_kms_vault.keys[0].compartment_id
+  vault_id       = data.oci_kms_vault.keys[0].id
+
+  lifecycle {
+    postcondition {
+      condition = alltrue([
+        for name in ["DatadogAPIKey", "DatadogAppKey"] :
+        anytrue([for s in self.secrets : s.secret_name == name && s.state == "ACTIVE"])
+      ])
+      error_message = "The vault in datadog_keys_vault_id must hold ACTIVE secrets named DatadogAPIKey and DatadogAppKey, in the vault's own compartment, with your Datadog API key and application key as their content."
+    }
+  }
 }
 
 # Reuse path: read the existing vault by OCID.
@@ -58,7 +99,11 @@ data "oci_vault_secrets" "existing" {
 
 locals {
   # Resolve the vault OCID from whichever path is active.
-  vault_id = local.reuse_vault ? data.oci_kms_vault.existing[0].id : oci_kms_vault.datadog_vault[0].id
+  vault_id = (
+    local.reuse_vault ? data.oci_kms_vault.existing[0].id :
+    local.keys_from_vault ? data.oci_kms_vault.keys[0].id :
+    oci_kms_vault.datadog_vault[0].id
+  )
   # The reused key's OCID is the first key named datadog-key in the vault that
   # is ENABLED. try() keeps an empty filtered list from throwing at plan time;
   # the apply-time validation provisioner surfaces a clear message instead.
@@ -66,13 +111,24 @@ locals {
     [for k in data.oci_kms_keys.existing[0].keys : k.id if k.display_name == "datadog-key" && k.state == "ENABLED"][0],
     null
   ) : null
-  key_id = local.reuse_vault ? local.existing_key_id : oci_kms_key.datadog_key[0].id
+  key_id = (
+    local.reuse_vault ? local.existing_key_id :
+    local.keys_from_vault ? null :
+    oci_kms_key.datadog_key[0].id
+  )
   # The reused secret's OCID is the first DatadogAPIKey secret in the vault
   # that is ACTIVE. try() guards the [0] index the same way as existing_key_id.
   existing_secret_id = local.reuse_vault ? try(
     [for s in data.oci_vault_secrets.existing[0].secrets : s.id if s.state == "ACTIVE"][0],
     null
   ) : null
+  # OCIDs of the ACTIVE DatadogAPIKey and DatadogAppKey secrets in the keys
+  # vault. The postcondition on data.oci_vault_secrets.keys guarantees both.
+  keys_vault_secret_ids = local.keys_from_vault ? {
+    for name in ["DatadogAPIKey", "DatadogAppKey"] : name => one([
+      for s in data.oci_vault_secrets.keys[0].secrets : s.id if s.secret_name == name && s.state == "ACTIVE"
+    ])
+  } : {}
 }
 
 # Validate that the reused vault is usable before we rely on it: the vault must
@@ -116,9 +172,9 @@ resource "null_resource" "existing_vault_validation" {
   }
 }
 
-# Create path: only when not reusing.
+# Create path: only when no vault is supplied.
 resource "oci_kms_vault" "datadog_vault" {
-  count          = local.reuse_vault ? 0 : 1
+  count          = local.create_vault ? 1 : 0
   compartment_id = var.compartment_id
   display_name   = "datadog-vault"
   vault_type     = "DEFAULT"
@@ -135,7 +191,7 @@ resource "oci_kms_vault" "datadog_vault" {
 # Workaround for OCI provider race condition: vault DNS endpoint is not immediately
 # resolvable after creation, causing key creation to fail.
 resource "null_resource" "wait_for_vault_dns" {
-  count      = local.reuse_vault ? 0 : 1
+  count      = local.create_vault ? 1 : 0
   depends_on = [oci_kms_vault.datadog_vault]
   triggers   = { vault_id = oci_kms_vault.datadog_vault[0].id }
 
@@ -158,7 +214,7 @@ resource "null_resource" "wait_for_vault_dns" {
 }
 
 resource "oci_kms_key" "datadog_key" {
-  count          = local.reuse_vault ? 0 : 1
+  count          = local.create_vault ? 1 : 0
   compartment_id = var.compartment_id
   display_name   = "datadog-key"
   key_shape {
@@ -186,7 +242,7 @@ resource "oci_kms_key" "datadog_key" {
 # customer must update the secret content out-of-band or unset
 # existing_home_region_vault_id to recreate the vault stack.
 resource "oci_vault_secret" "api_key" {
-  count          = local.reuse_vault ? 0 : 1
+  count          = local.create_vault ? 1 : 0
   compartment_id = var.compartment_id
   vault_id       = local.vault_id
   key_id         = local.key_id

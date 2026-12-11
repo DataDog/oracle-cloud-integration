@@ -1,5 +1,6 @@
 output "api_output" {
   value = {
-    response = restapi_object.datadog_tenancy_integration.api_response
+    # No response is kept in the vault flow: register_tenancy.sh prints it.
+    response = one(restapi_object.datadog_tenancy_integration[*].api_response)
   }
 }

@@ -27,14 +27,28 @@ variable "current_user_ocid" {
 
 variable "datadog_api_key" {
   type        = string
-  description = "The API key for sending message to datadog endpoints"
+  description = "The API key for sending message to datadog endpoints. Leave empty when datadog_keys_vault_id is set."
   sensitive   = true
+  default     = ""
+  nullable    = false
 }
 
 variable "datadog_app_key" {
   type        = string
-  description = "The APP key for establishing integration with Datadog"
+  description = "The APP key for establishing integration with Datadog. Leave empty when datadog_keys_vault_id is set."
   sensitive   = true
+  default     = ""
+  nullable    = false
+}
+
+variable "datadog_keys_vault_id" {
+  type        = string
+  description = <<-EOT
+    OCID of a vault in the home region (any name, any compartment) that holds the Datadog keys, as an alternative to datadog_api_key and datadog_app_key. The vault must hold two ACTIVE secrets in its own compartment: DatadogAPIKey (your Datadog API key) and DatadogAppKey (your Datadog application key).
+
+    When set, leave datadog_api_key and datadog_app_key empty. Terraform only looks up the two secrets' OCIDs, so the key values never enter the Terraform variables, plan or state: the forwarders read DatadogAPIKey when they run, and modules/integration/register_tenancy.sh reads both secrets with the OCI CLI to register the tenancy with Datadog (and to remove it on destroy). No Datadog vault is created, and enable_regional_vaults must stay off.
+  EOT
+  default     = null
 }
 
 variable "datadog_site" {
