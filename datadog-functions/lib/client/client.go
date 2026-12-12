@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -370,12 +371,16 @@ type BackfillSummary struct {
 	Replayed       int // objects delivered to Datadog (whether or not the delete then succeeded)
 	Skipped        int // objects that could not be read; left in place for the next run
 	Dropped        int // objects rejected with a non-transport/408/429/5xx error; deleted and skipped
-	DeleteFailures int // objects delivered but not deleted; re-sent next run (at-least-once)
+	DeleteFailures int // objects delivered but not deleted; skipped next run via the cursor
+	// Cursor is the object name the next run resumes from, set only when this run
+	// wrote a new cursor.
+	Cursor string
 }
 
 // String renders the summary for inclusion in the function response.
 func (s BackfillSummary) String() string {
-	return fmt.Sprintf("replayed=%d skipped=%d dropped=%d delete_failures=%d", s.Replayed, s.Skipped, s.Dropped, s.DeleteFailures)
+	return fmt.Sprintf("replayed=%d skipped=%d dropped=%d delete_failures=%d cursor=%q",
+		s.Replayed, s.Skipped, s.Dropped, s.DeleteFailures, s.Cursor)
 }
 
 // backfillConcurrency bounds how many objects are replayed in parallel during a
@@ -383,14 +388,43 @@ func (s BackfillSummary) String() string {
 // intake — higher values increase the chance of throttling (429s).
 const backfillConcurrency = 5
 
-// Backfill drains this region's backfill bucket for the given intake URL, replaying
-// each stored batch to Datadog and deleting it on success. Objects are processed by
-// a bounded pool of backfillConcurrency workers. It runs until the bucket is empty,
-// the function times out, or a transport/408/429/5xx replay error cancels the run
-// (those objects are left in the bucket for the next run). A replay that fails
-// with any other status is treated as a bad point: the object is dropped (deleted)
-// and the run continues. It returns a BackfillSummary of what happened, also on
-// error.
+const (
+	// backfillCursorPrefix namespaces the cursor objects in the backfill bucket. A
+	// cursor object is named backfillCursorPrefix + <object name to resume from>,
+	// and is skipped when replaying.
+	backfillCursorPrefix = "_cursor/"
+
+	// cursorPastSuffix turns a payload name into a cursor that sorts just after it
+	// (and before any later payload), used when a run handled every listed object.
+	cursorPastSuffix = "~"
+)
+
+var (
+	// backfillStopMargin is how long before the invocation deadline a run stops
+	// handing out new objects, leaving time for in-flight sends and the cursor write.
+	backfillStopMargin = 30 * time.Second
+
+	// backfillDefaultBudget bounds how long a run hands out objects when the context
+	// carries no deadline. hubmanager sets the function timeout to 300s.
+	backfillDefaultBudget = 270 * time.Second
+)
+
+// Backfill replays this region's backfill bucket for the given intake URL,
+// starting at the newest cursor, sending each stored batch to Datadog and deleting
+// it on success. Objects are processed oldest-first by a bounded pool of
+// backfillConcurrency workers.
+//
+// A run ends when the listing is exhausted, shortly before the invocation
+// deadline, or when a transport/408/429/5xx replay error cancels it (those objects
+// stay for the next run). A replay that fails with any other status is a bad
+// point: the object is dropped (deleted) and the run continues.
+//
+// Deleting a replayed object can fail, e.g. under a bucket retention rule, so the
+// run also records a cursor: a new object named after the oldest object that was
+// not sent (a retryable failure, a read failure, a send aborted by cancellation,
+// or the first object not handed out before the deadline). The next run lists from
+// that cursor, so objects that were sent but could not be deleted are not sent
+// again. It returns a BackfillSummary of what happened, also on error.
 func (client *DatadogClient) Backfill(ctx context.Context, intakeURL string, extraHeaders ...map[string]string) (BackfillSummary, error) {
 	bucket, err := backfillBucketName(intakeURL)
 	if err != nil {
@@ -407,16 +441,32 @@ func (client *DatadogClient) Backfill(ctx context.Context, intakeURL string, ext
 		return BackfillSummary{}, fmt.Errorf("backfill: failed to resolve object storage namespace: %w", err)
 	}
 
+	// Fail closed: replaying without the cursor would resend every object that was
+	// sent but couldn't be deleted.
+	startCursor, err := latestCursor(ctx, osClient, namespace, bucket)
+	if err != nil {
+		return BackfillSummary{}, fmt.Errorf("backfill: failed to read cursor in bucket %q: %w", bucket, err)
+	}
+
+	// The cursor is written with the parent context so a fatal cancellation of the
+	// run doesn't also prevent recording how far it got.
+	parentCtx := ctx
+
 	// Cancelable so the first unrecoverable replay failure stops the run: the
 	// producer stops feeding and in-flight sends abort, leaving their objects in
 	// the bucket for the next run.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	// handoutCtx additionally stops the producer shortly before the deadline.
+	handoutCtx, stopHandout := context.WithDeadline(ctx, handoutDeadline(ctx))
+	defer stopHandout()
+
 	var (
 		mu       sync.Mutex
 		summary  BackfillSummary
 		fatalErr error
+		notSent  []string
 	)
 	markFatal := func(err error) {
 		mu.Lock()
@@ -425,6 +475,11 @@ func (client *DatadogClient) Backfill(ctx context.Context, intakeURL string, ext
 		}
 		mu.Unlock()
 		cancel()
+	}
+	markNotSent := func(name string) {
+		mu.Lock()
+		notSent = append(notSent, name)
+		mu.Unlock()
 	}
 
 	names := make(chan string)
@@ -436,6 +491,7 @@ func (client *DatadogClient) Backfill(ctx context.Context, intakeURL string, ext
 			for name := range names {
 				data, err := getObject(ctx, osClient, namespace, bucket, name)
 				if err != nil {
+					markNotSent(name)
 					if ctx.Err() != nil {
 						return // run canceled; the failure isn't a real skip
 					}
@@ -448,12 +504,14 @@ func (client *DatadogClient) Backfill(ctx context.Context, intakeURL string, ext
 
 				if status, err := client.replayWithRetry(ctx, data, intakeURL, extraHeaders...); err != nil {
 					if ctx.Err() != nil {
+						markNotSent(name)
 						return // run already canceled; leave this object for the next run
 					}
 					if isTransportError(err) || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || (status >= 500 && status < 600) {
 						// Datadog can't take it right now (transport, timeout, throttling, or server error).
 						// Leave the object in place and stop the run; hubmanager will
 						// invoke again shortly.
+						markNotSent(name)
 						markFatal(fmt.Errorf("backfill: replay failed for object %q, stopping run: %w", name, err))
 						return
 					}
@@ -473,7 +531,8 @@ func (client *DatadogClient) Backfill(ctx context.Context, intakeURL string, ext
 				mu.Unlock()
 
 				if err := deleteObject(ctx, osClient, namespace, bucket, name); err != nil {
-					// Delivered but not deleted: it will be re-sent next run (at-least-once).
+					// Delivered but not deleted (e.g. a retention rule): the cursor
+					// moves past it, so the next run doesn't send it again.
 					log.Printf("backfill: delivered but failed to delete object %q: %v", name, err)
 					mu.Lock()
 					summary.DeleteFailures++
@@ -483,12 +542,20 @@ func (client *DatadogClient) Backfill(ctx context.Context, intakeURL string, ext
 		}()
 	}
 
-	// Producer: page through the bucket and hand object names to the workers,
-	// stopping early if the run is canceled by a fatal replay failure.
-	var listErr error
+	// Producer: page through the payload objects from the cursor onwards and hand
+	// their names to the workers, stopping early if the run is canceled or the
+	// hand-out deadline passes.
+	var (
+		listErr    error
+		lastListed string
+		listedAll  bool
+	)
 	req := objectstorage.ListObjectsRequest{
 		NamespaceName: common.String(namespace),
 		BucketName:    common.String(bucket),
+	}
+	if startCursor != "" {
+		req.Start = common.String(startCursor)
 	}
 producer:
 	for {
@@ -496,6 +563,10 @@ producer:
 		if err != nil {
 			if ctx.Err() == nil { // don't report a cancellation-induced list error
 				listErr = fmt.Errorf("backfill: failed to list objects in bucket %q: %w", bucket, err)
+				// Nothing from this page on was handed out, so resume here next run.
+				if req.Start != nil {
+					markNotSent(*req.Start)
+				}
 			}
 			break
 		}
@@ -503,13 +574,24 @@ producer:
 			if obj.Name == nil {
 				continue
 			}
+			name := *obj.Name
+			if strings.HasPrefix(name, backfillCursorPrefix) {
+				continue
+			}
+			if handoutCtx.Err() != nil {
+				markNotSent(name)
+				break producer
+			}
 			select {
-			case names <- *obj.Name:
-			case <-ctx.Done():
+			case names <- name:
+				lastListed = name
+			case <-handoutCtx.Done():
+				markNotSent(name)
 				break producer
 			}
 		}
 		if resp.NextStartWith == nil || *resp.NextStartWith == "" {
+			listedAll = true
 			break
 		}
 		req.Start = resp.NextStartWith
@@ -517,10 +599,75 @@ producer:
 	close(names)
 	wg.Wait()
 
+	if next := nextCursor(notSent, lastListed, listedAll); next != "" && next > startCursor {
+		if err := putObject(parentCtx, osClient, namespace, bucket, backfillCursorPrefix+next, nil); err != nil {
+			log.Printf("backfill: failed to write cursor %q: %v", next, err)
+		} else {
+			summary.Cursor = next
+			// Best-effort: the previous cursor is superseded. Under a retention rule
+			// this fails and the bucket's lifecycle policy expires it later.
+			if startCursor != "" {
+				if err := deleteObject(parentCtx, osClient, namespace, bucket, backfillCursorPrefix+startCursor); err != nil {
+					log.Printf("backfill: failed to delete superseded cursor %q: %v", startCursor, err)
+				}
+			}
+		}
+	}
+
 	if fatalErr != nil {
 		return summary, fatalErr
 	}
 	return summary, listErr
+}
+
+// handoutDeadline is when a run stops handing out new objects: backfillStopMargin
+// before the context deadline, or backfillDefaultBudget from now without one.
+func handoutDeadline(ctx context.Context) time.Time {
+	if deadline, ok := ctx.Deadline(); ok {
+		return deadline.Add(-backfillStopMargin)
+	}
+	return time.Now().Add(backfillDefaultBudget)
+}
+
+// nextCursor is the object name the next run should resume from: the oldest
+// object this run did not send, or, if every listed object was handled, a name
+// just past the last one. It returns "" when the run can't advance the cursor.
+func nextCursor(notSent []string, lastListed string, listedAll bool) string {
+	if len(notSent) > 0 {
+		return slices.Min(notSent)
+	}
+	if listedAll && lastListed != "" {
+		return lastListed + cursorPastSuffix
+	}
+	return ""
+}
+
+// latestCursor returns the object name stored in the bucket's newest cursor, or ""
+// when the bucket has no cursor. Cursor names sort in replay order, so the newest
+// cursor is the greatest name under backfillCursorPrefix.
+func latestCursor(ctx context.Context, osClient objectStorageAPI, namespace, bucket string) (string, error) {
+	req := objectstorage.ListObjectsRequest{
+		NamespaceName: common.String(namespace),
+		BucketName:    common.String(bucket),
+		Prefix:        common.String(backfillCursorPrefix),
+	}
+	var latest string
+	for {
+		resp, err := osClient.ListObjects(ctx, req)
+		if err != nil {
+			return "", err
+		}
+		for _, obj := range resp.Objects {
+			if obj.Name != nil && *obj.Name > latest {
+				latest = *obj.Name
+			}
+		}
+		if resp.NextStartWith == nil || *resp.NextStartWith == "" {
+			break
+		}
+		req.Start = resp.NextStartWith
+	}
+	return strings.TrimPrefix(latest, backfillCursorPrefix), nil
 }
 
 // replayWithRetry sends a replayed payload, retrying once on failure. On a 429 it
