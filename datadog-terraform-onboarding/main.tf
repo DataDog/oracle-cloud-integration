@@ -193,6 +193,7 @@ module "kms" {
   compartment_id                = module.compartment.id
   datadog_api_key               = var.datadog_api_key
   existing_home_region_vault_id = var.existing_home_region_vault_id
+  keys_from_vault               = local.keys_from_vault
   tags                          = local.tags
   defined_tags                  = local.defined_tags
 }
@@ -216,6 +217,8 @@ module "auth" {
   dg_fn_name         = local.dg_fn_name
   dg_policy_name     = local.dg_policy_name
   subscribed_regions = local.subscribed_regions_list
+  # Set only in the vault flow, where the secret is outside the Datadog compartment.
+  external_api_key_secret_id = local.keys_from_vault ? module.kms.api_key_secret_id : null
 }
 
 module "key" {
@@ -234,8 +237,11 @@ module "integration" {
   providers = {
     restapi = restapi
   }
-  datadog_api_key                 = var.datadog_api_key
-  datadog_app_key                 = var.datadog_app_key
+  keys_from_vault                 = local.keys_from_vault
+  api_key_secret_id               = module.kms.api_key_secret_id
+  app_key_secret_id               = module.kms.app_key_secret_id
+  client_id                       = local.datadog_client_id
+  oci_cli_profile                 = var.config_file_profile
   datadog_site                    = var.datadog_site
   home_region                     = local.home_region_name
   tenancy_ocid                    = var.tenancy_ocid

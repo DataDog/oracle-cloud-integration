@@ -2,16 +2,33 @@
 #         Variables for Datadog API
 #*************************************
 
-variable "datadog_api_key" {
-  type        = string
-  description = "The API key for identifying the Datadog org"
-  sensitive   = true
+variable "keys_from_vault" {
+  type        = bool
+  description = "When true, register the tenancy with register_tenancy.sh, which reads the Datadog keys from the vault secrets below at apply time, instead of with the restapi provider."
+  default     = false
 }
 
-variable "datadog_app_key" {
+variable "api_key_secret_id" {
   type        = string
-  description = "The APP key for establishing integration with Datadog"
-  sensitive   = true
+  description = "OCID of the DatadogAPIKey secret. Used only when keys_from_vault is true."
+  default     = null
+}
+
+variable "app_key_secret_id" {
+  type        = string
+  description = "OCID of the DatadogAppKey secret. Used only when keys_from_vault is true."
+  default     = null
+}
+
+variable "client_id" {
+  type        = string
+  description = "Value of the Client-ID header register_tenancy.sh sends to the Datadog API. Matches the restapi provider's header."
+}
+
+variable "oci_cli_profile" {
+  type        = string
+  description = "OCI CLI config profile register_tenancy.sh uses to read the secrets."
+  default     = "DEFAULT"
 }
 
 variable "datadog_site" {

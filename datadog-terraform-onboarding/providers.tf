@@ -20,6 +20,8 @@ terraform {
   }
 }
 
+# In the vault flow (see key_source.tf) both keys are empty and this provider is
+# not used: register_tenancy.sh registers the tenancy instead.
 provider "restapi" {
   create_method         = "POST"
   update_method         = "PATCH"
@@ -29,7 +31,7 @@ provider "restapi" {
     "DD-API-KEY"         = var.datadog_api_key
     "DD-APPLICATION-KEY" = var.datadog_app_key
     "Content-Type"       = "application/json"
-    "Client-ID"          = "terraform-advanced-onboarding"
+    "Client-ID"          = local.datadog_client_id
   }
 }
 
