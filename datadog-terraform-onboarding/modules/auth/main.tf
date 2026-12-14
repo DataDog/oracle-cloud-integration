@@ -206,15 +206,35 @@ resource "oci_identity_tag" "marker" {
   description      = "[DO NOT REMOVE] Applied to resources that the Datadog group is allowed to manage (e.g. the events rule). Removing this breaks the scoped IAM grant."
 }
 
+locals {
+  object_storage_region_batches = chunklist(sort(distinct(var.subscribed_regions)), 50)
+}
+
+resource "oci_identity_policy" "object_storage_lifecycle" {
+  count          = length(local.object_storage_region_batches)
+  compartment_id = var.tenancy_id
+  description    = "[DO NOT REMOVE] Grants for Object Storage lifecycle policies on Datadog-managed buckets"
+  name           = "${var.user_policy_name}-object-storage-${count.index + 1}"
+  statements = [
+    for region in local.object_storage_region_batches[count.index] :
+    "Allow service objectstorage-${region} to manage object-family in compartment id ${var.compartment_id} where target.bucket.name=/dd-*/"
+  ]
+  freeform_tags = var.tags
+  defined_tags  = var.defined_tags
+}
+
 resource "oci_identity_policy" "dd_auth" {
-  depends_on     = [null_resource.user_group_variable_validation, oci_identity_domains_group.dd_auth, oci_identity_tag_namespace.datadog_managed]
+  # Create the replacement lifecycle grants before removing them from the existing policy.
+  depends_on = [
+    null_resource.user_group_variable_validation,
+    oci_identity_domains_group.dd_auth,
+    oci_identity_tag_namespace.datadog_managed,
+    oci_identity_policy.object_storage_lifecycle,
+  ]
   compartment_id = var.tenancy_id
   description    = "[DO NOT REMOVE] Policies required by Datadog User"
   name           = var.user_policy_name
-  # One statement per subscribed region grants the OCI Object Storage service principal
-  # permission to execute lifecycle policies (e.g. 7-day TTL) on Datadog-managed buckets.
-  # Without these, PutObjectLifecyclePolicy fails with InsufficientServicePermissions.
-  statements = concat([
+  statements = [
     "Define tenancy usage-report as ocid1.tenancy.oc1..aaaaaaaaned4fkpkisbwjlr56u7cj63lf3wffbilvqknstgtvzub7vhqkggq",
     "Allow group id ${var.existing_group_id != null && var.existing_group_id != "" ? var.existing_group_id : oci_identity_domains_group.dd_auth[0].ocid} to read all-resources in tenancy",
     "Allow group id ${var.existing_group_id != null && var.existing_group_id != "" ? var.existing_group_id : oci_identity_domains_group.dd_auth[0].ocid} to use tag-namespaces in tenancy",
@@ -226,10 +246,7 @@ resource "oci_identity_policy" "dd_auth" {
     "Endorse group id ${var.existing_group_id != null && var.existing_group_id != "" ? var.existing_group_id : oci_identity_domains_group.dd_auth[0].ocid} to read objects in tenancy usage-report",
     "Allow group id ${var.existing_group_id != null && var.existing_group_id != "" ? var.existing_group_id : oci_identity_domains_group.dd_auth[0].ocid} to manage cloudevents-rules in tenancy where any {request.permission = 'EVENTRULE_CREATE', target.resource.tag.DatadogManaged.marker = 'true'}",
     "Allow group id ${var.existing_group_id != null && var.existing_group_id != "" ? var.existing_group_id : oci_identity_domains_group.dd_auth[0].ocid} to manage streams in compartment id ${var.compartment_id} where any {request.permission = 'STREAM_CREATE', target.resource.tag.DatadogManaged.marker = 'true'}",
-    ], [
-    for region in var.subscribed_regions :
-    "Allow service objectstorage-${region} to manage object-family in compartment id ${var.compartment_id} where target.bucket.name=/dd-*/"
-  ])
+  ]
   freeform_tags = var.tags
   defined_tags  = var.defined_tags
 }
