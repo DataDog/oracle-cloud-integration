@@ -45,7 +45,7 @@ resource "terraform_data" "vault_registration" {
   triggers_replace = sha256(local.request_data)
 
   provisioner "local-exec" {
-    command = "bash ${path.module}/register_tenancy.sh upsert"
+    command = "bash \"${path.module}/register_tenancy.sh\" upsert"
     # The body carries the service user's private key, which makes it a
     # sensitive value; Terraform would then hide all of this provisioner's
     # output, including its error messages. Provisioner settings are neither
@@ -65,7 +65,7 @@ resource "terraform_data" "vault_deregistration" {
 
   provisioner "local-exec" {
     when        = destroy
-    command     = "bash ${self.input.SCRIPT} delete"
+    command     = "bash \"${self.input.SCRIPT}\" delete"
     environment = self.input
   }
 }

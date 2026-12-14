@@ -21,3 +21,5 @@ The OCI CLI must be installed and configured (it already is for the rest of this
 The stack grants the forwarder functions `read secret-bundles` on the `DatadogAPIKey` secret only.
 
 Terraform never reads the keys. The forwarders read `DatadogAPIKey` when they run, and `modules/integration/register_tenancy.sh` reads both secrets at apply time to register the tenancy with Datadog, or to remove it on destroy. The keys are passed to `curl` on standard input, never as arguments, and are never printed. To rotate a key, add a new version of its secret. An existing install can't switch between the two ways of supplying the keys.
+
+Destroying a vault-flow install also reads both secrets, to remove the tenancy from Datadog. Run `terraform destroy` before deleting the vault or its secrets, and while the keys in them are still valid; otherwise the tenancy stays registered in Datadog. The removal runs the copy of `register_tenancy.sh` recorded at the last apply, so if you rename or move the `module` block that calls this module, run `terraform apply` once before destroying.

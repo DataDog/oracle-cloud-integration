@@ -86,9 +86,14 @@ ITEM_URL="${BASE_URL}/${TENANCY_OCID}"
 dd_request() {
   local method="$1" url="$2" with_body="${3:-}"
   local -a extra=()
+  # Retry only GET and DELETE. A retried POST whose first attempt landed but
+  # whose response was lost would fail with 409 even though it worked.
+  case "$method" in
+    GET | DELETE) extra+=(--retry 3 --retry-delay 5) ;;
+  esac
   if [ -n "$with_body" ]; then
     printf '%s' "$REQUEST_BODY" >"$WORK_DIR/body.json"
-    extra=(--data-binary "@$WORK_DIR/body.json")
+    extra+=(--data-binary "@$WORK_DIR/body.json")
   fi
   printf 'header = "DD-API-KEY: %s"\nheader = "DD-APPLICATION-KEY: %s"\n' "$DD_API_KEY" "$DD_APP_KEY" |
     curl --silent --show-error --config - \
@@ -97,7 +102,6 @@ dd_request() {
       --header "Client-ID: ${CLIENT_ID}" \
       --output "$WORK_DIR/response" \
       --write-out '%{http_code}' \
-      --retry 3 --retry-delay 5 \
       ${extra[@]+"${extra[@]}"} \
       "$url"
 }
