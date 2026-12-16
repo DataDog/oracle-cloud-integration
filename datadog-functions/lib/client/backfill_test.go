@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/objectstorage"
@@ -168,12 +171,39 @@ type fakeObjectStorage struct {
 	putCalls []objectstorage.PutObjectRequest
 
 	// backfill read path
-	objects      []string          // names returned by ListObjects
+	objects      []string          // names returned by ListObjects; PutObject appends
 	contents     map[string][]byte // name -> bytes returned by GetObject
 	listErr      error
 	getErr       error
+	getErrFor    map[string]error // per-object GetObject errors
 	deleteErr    error
 	deletedNames []string
+}
+
+// payloadPuts returns the PutObject calls that wrote payloads, excluding cursors.
+func (f *fakeObjectStorage) payloadPuts() []objectstorage.PutObjectRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var puts []objectstorage.PutObjectRequest
+	for _, req := range f.putCalls {
+		if !strings.HasPrefix(*req.ObjectName, backfillCursorPrefix) {
+			puts = append(puts, req)
+		}
+	}
+	return puts
+}
+
+// cursorPuts returns the names of the cursor objects written, in order.
+func (f *fakeObjectStorage) cursorPuts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var names []string
+	for _, req := range f.putCalls {
+		if strings.HasPrefix(*req.ObjectName, backfillCursorPrefix) {
+			names = append(names, *req.ObjectName)
+		}
+	}
+	return names
 }
 
 func (f *fakeObjectStorage) GetNamespace(context.Context, objectstorage.GetNamespaceRequest) (objectstorage.GetNamespaceResponse, error) {
@@ -188,16 +218,36 @@ func (f *fakeObjectStorage) HeadBucket(context.Context, objectstorage.HeadBucket
 func (f *fakeObjectStorage) PutObject(_ context.Context, req objectstorage.PutObjectRequest) (objectstorage.PutObjectResponse, error) {
 	f.mu.Lock()
 	f.putCalls = append(f.putCalls, req)
+	if f.putErr == nil && req.ObjectName != nil {
+		f.objects = append(f.objects, *req.ObjectName)
+	}
 	f.mu.Unlock()
 	return objectstorage.PutObjectResponse{}, f.putErr
 }
 
-func (f *fakeObjectStorage) ListObjects(context.Context, objectstorage.ListObjectsRequest) (objectstorage.ListObjectsResponse, error) {
+// ListObjects honors Prefix, Start (inclusive) and End (exclusive) and returns
+// names in lexicographic order, like OCI. Deleted objects stay listed, so a
+// deleteErr-free test still sees them; tests that care use deleteErr to model a
+// retention rule.
+func (f *fakeObjectStorage) ListObjects(_ context.Context, req objectstorage.ListObjectsRequest) (objectstorage.ListObjectsResponse, error) {
 	if f.listErr != nil {
 		return objectstorage.ListObjectsResponse{}, f.listErr
 	}
-	summaries := make([]objectstorage.ObjectSummary, 0, len(f.objects))
-	for _, name := range f.objects {
+	f.mu.Lock()
+	names := append([]string(nil), f.objects...)
+	f.mu.Unlock()
+	sort.Strings(names)
+	summaries := make([]objectstorage.ObjectSummary, 0, len(names))
+	for _, name := range names {
+		if req.Prefix != nil && !strings.HasPrefix(name, *req.Prefix) {
+			continue
+		}
+		if req.Start != nil && name < *req.Start {
+			continue
+		}
+		if req.End != nil && name >= *req.End {
+			continue
+		}
 		summaries = append(summaries, objectstorage.ObjectSummary{Name: common.String(name)})
 	}
 	return objectstorage.ListObjectsResponse{ListObjects: objectstorage.ListObjects{Objects: summaries}}, nil
@@ -206,6 +256,11 @@ func (f *fakeObjectStorage) ListObjects(context.Context, objectstorage.ListObjec
 func (f *fakeObjectStorage) GetObject(_ context.Context, req objectstorage.GetObjectRequest) (objectstorage.GetObjectResponse, error) {
 	if f.getErr != nil {
 		return objectstorage.GetObjectResponse{}, f.getErr
+	}
+	if req.ObjectName != nil {
+		if err := f.getErrFor[*req.ObjectName]; err != nil {
+			return objectstorage.GetObjectResponse{}, err
+		}
 	}
 	var data []byte
 	if req.ObjectName != nil {
@@ -277,8 +332,8 @@ func TestBackfill(t *testing.T) {
 		assert.ElementsMatch(t, []string{"a.json", "b.json"}, fake.deletedNames)
 		// the bucket bytes actually reached the Datadog send
 		assert.ElementsMatch(t, [][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)}, mockClient.SentBodies)
-		assert.Empty(t, fake.putCalls, "replay must not re-bucket")
-		assert.Equal(t, BackfillSummary{Replayed: 2}, summary)
+		assert.Empty(t, fake.payloadPuts(), "replay must not re-bucket")
+		assert.Equal(t, BackfillSummary{Replayed: 2, Cursor: "b.json~"}, summary)
 	})
 
 	t.Run("stops and leaves object when send fails after retry", func(t *testing.T) {
@@ -294,7 +349,7 @@ func TestBackfill(t *testing.T) {
 		summary, err := c.Backfill(context.TODO(), intakeURL)
 		assert.Error(t, err)
 		assert.Empty(t, fake.deletedNames, "a 5xx must leave the object in the bucket")
-		assert.Empty(t, fake.putCalls, "replay must not re-bucket on failure")
+		assert.Empty(t, fake.payloadPuts(), "replay must not re-bucket on failure")
 		assert.Zero(t, summary.Replayed)
 	})
 
@@ -431,4 +486,165 @@ func TestBackfill(t *testing.T) {
 		_, err := c.Backfill(context.TODO(), "https://x/api/v2/unknown")
 		assert.Error(t, err)
 	})
+}
+
+// The replay cursor: objects that were sent but couldn't be deleted (e.g. under a
+// retention rule) must not be sent again, and objects that weren't sent must be.
+func TestBackfillCursor(t *testing.T) {
+	const intakeURL = "https://x/api/v2/logs"
+
+	newObjects := func(names ...string) ([]string, map[string][]byte) {
+		contents := make(map[string][]byte, len(names))
+		for _, name := range names {
+			contents[name] = []byte(`{"name":"` + name + `"}`)
+		}
+		return names, contents
+	}
+
+	t.Run("does not resend objects that could not be deleted", func(t *testing.T) {
+		c, _ := getTestDatadogClient()
+		mockClient := c.client.(*MockAPIClient)
+		mockClient.On("CallAPI", mock.Anything).Return(okResponse(202), nil)
+
+		objects, contents := newObjects("a.json", "b.json")
+		fake := &fakeObjectStorage{objects: objects, contents: contents, deleteErr: errors.New("retention rule")}
+		defer swapOSClient(fake)()
+
+		first, err := c.Backfill(context.TODO(), intakeURL)
+		assert.NoError(t, err)
+		assert.Equal(t, 2, first.Replayed)
+		assert.Equal(t, 2, first.DeleteFailures)
+		assert.Equal(t, "b.json~", first.Cursor)
+
+		second, err := c.Backfill(context.TODO(), intakeURL)
+		assert.NoError(t, err)
+		assert.Zero(t, second.Replayed, "objects behind the cursor are not resent")
+		assert.Empty(t, second.Cursor, "an unchanged cursor is not rewritten")
+		assert.Len(t, mockClient.SentBodies, 2)
+		assert.Equal(t, []string{backfillCursorPrefix + "b.json~"}, fake.cursorPuts())
+	})
+
+	t.Run("resumes from the existing cursor and supersedes it", func(t *testing.T) {
+		c, _ := getTestDatadogClient()
+		mockClient := c.client.(*MockAPIClient)
+		mockClient.On("CallAPI", mock.Anything).Return(okResponse(202), nil)
+
+		objects, contents := newObjects("a.json", "b.json", "c.json")
+		objects = append(objects, backfillCursorPrefix+"b.json")
+		fake := &fakeObjectStorage{objects: objects, contents: contents}
+		defer swapOSClient(fake)()
+
+		summary, err := c.Backfill(context.TODO(), intakeURL)
+		assert.NoError(t, err)
+		assert.Equal(t, 2, summary.Replayed)
+		assert.ElementsMatch(t, [][]byte{contents["b.json"], contents["c.json"]}, mockClient.SentBodies)
+		assert.Equal(t, "c.json~", summary.Cursor)
+		assert.Contains(t, fake.deletedNames, backfillCursorPrefix+"b.json", "superseded cursor is deleted")
+	})
+
+	t.Run("puts the cursor at the oldest object that was not sent", func(t *testing.T) {
+		c, _ := getTestDatadogClient()
+		c.client.(*MockAPIClient).On("CallAPI", mock.Anything).Return(okResponse(202), nil)
+
+		objects, contents := newObjects("a.json", "b.json", "c.json", "d.json")
+		fake := &fakeObjectStorage{
+			objects:   objects,
+			contents:  contents,
+			getErrFor: map[string]error{"b.json": errors.New("read boom"), "d.json": errors.New("read boom")},
+		}
+		defer swapOSClient(fake)()
+
+		summary, err := c.Backfill(context.TODO(), intakeURL)
+		assert.NoError(t, err)
+		assert.Equal(t, 2, summary.Skipped)
+		assert.Equal(t, "b.json", summary.Cursor)
+	})
+
+	t.Run("puts the cursor at the object that stopped the run", func(t *testing.T) {
+		c, _ := getTestDatadogClient()
+		c.client.(*MockAPIClient).On("CallAPI", mock.Anything).Return(okResponse(503), nil)
+
+		objects, contents := newObjects("a.json")
+		fake := &fakeObjectStorage{objects: objects, contents: contents}
+		defer swapOSClient(fake)()
+
+		summary, err := c.Backfill(context.TODO(), intakeURL)
+		assert.Error(t, err)
+		assert.Equal(t, "a.json", summary.Cursor)
+	})
+
+	t.Run("dropped objects do not hold the cursor back", func(t *testing.T) {
+		c, _ := getTestDatadogClient()
+		c.client.(*MockAPIClient).On("CallAPI", mock.Anything).Return(okResponse(400), nil)
+
+		objects, contents := newObjects("a.json")
+		fake := &fakeObjectStorage{objects: objects, contents: contents, deleteErr: errors.New("retention rule")}
+		defer swapOSClient(fake)()
+
+		summary, err := c.Backfill(context.TODO(), intakeURL)
+		assert.NoError(t, err)
+		assert.Equal(t, 1, summary.Dropped)
+		assert.Equal(t, "a.json~", summary.Cursor)
+	})
+
+	t.Run("stops handing out objects before the deadline", func(t *testing.T) {
+		c, _ := getTestDatadogClient()
+		mockClient := c.client.(*MockAPIClient)
+		mockClient.On("CallAPI", mock.Anything).Return(okResponse(202), nil)
+
+		objects, contents := newObjects("a.json", "b.json")
+		fake := &fakeObjectStorage{objects: objects, contents: contents}
+		defer swapOSClient(fake)()
+
+		// The deadline is already inside the stop margin, so nothing is handed out.
+		ctx, cancel := context.WithTimeout(context.TODO(), backfillStopMargin/2)
+		defer cancel()
+
+		summary, err := c.Backfill(ctx, intakeURL)
+		assert.NoError(t, err)
+		assert.Empty(t, mockClient.SentBodies)
+		assert.Equal(t, "a.json", summary.Cursor)
+	})
+
+	t.Run("falls back to the default budget without a deadline", func(t *testing.T) {
+		orig := backfillDefaultBudget
+		backfillDefaultBudget = -time.Second
+		defer func() { backfillDefaultBudget = orig }()
+
+		c, _ := getTestDatadogClient()
+		mockClient := c.client.(*MockAPIClient)
+		mockClient.On("CallAPI", mock.Anything).Return(okResponse(202), nil)
+
+		objects, contents := newObjects("a.json")
+		fake := &fakeObjectStorage{objects: objects, contents: contents}
+		defer swapOSClient(fake)()
+
+		summary, err := c.Backfill(context.TODO(), intakeURL)
+		assert.NoError(t, err)
+		assert.Empty(t, mockClient.SentBodies)
+		assert.Equal(t, "a.json", summary.Cursor)
+	})
+
+	t.Run("fails closed when the cursor cannot be read", func(t *testing.T) {
+		c, _ := getTestDatadogClient()
+		mockClient := c.client.(*MockAPIClient)
+
+		objects, contents := newObjects("a.json")
+		fake := &fakeObjectStorage{objects: objects, contents: contents, listErr: errors.New("list boom")}
+		defer swapOSClient(fake)()
+
+		_, err := c.Backfill(context.TODO(), intakeURL)
+		assert.ErrorContains(t, err, "failed to read cursor")
+		assert.Empty(t, mockClient.SentBodies)
+	})
+}
+
+func TestNextCursor(t *testing.T) {
+	assert.Equal(t, "b.json", nextCursor([]string{"d.json", "b.json"}, "e.json", true))
+	assert.Equal(t, "e.json~", nextCursor(nil, "e.json", true))
+	assert.Equal(t, "", nextCursor(nil, "e.json", false))
+	assert.Equal(t, "", nextCursor(nil, "", true))
+	// The past-the-end cursor sorts after the object and before any later one.
+	assert.Greater(t, "20261212T153045.123456789.json~", "20261212T153045.123456789.json")
+	assert.Less(t, "20261212T153045.123456789.json~", "20261212T153045.123456790.json")
 }
