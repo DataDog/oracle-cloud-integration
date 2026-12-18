@@ -44,8 +44,7 @@ variable "oci_identity_domain_url" {
 
 variable "datadog_api_key" {
   type        = string
-  description = "The API key for sending message to datadog endpoints (required when authentication_mode = 'api_keys'; optional in 'wif' mode)."
-  default     = ""
+  description = "The API key stored in OCI Vault for forwarder intake (until OCI forwarder functions adopt native WIF-I)."
   sensitive   = true
 }
 

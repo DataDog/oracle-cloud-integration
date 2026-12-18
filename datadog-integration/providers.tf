@@ -26,16 +26,13 @@ data "external" "datadog_wif" {
   query = {
     datadog_site            = var.datadog_site
     oci_identity_domain_url = var.oci_identity_domain_url
-    include_intake_key      = var.datadog_api_key == "" ? "true" : "false"
+    # Do not seed a 7-day managed_rotated API key into static OCI Vault during
+    # terraform apply; OCI forwarder intake should adopt native WIF-I directly.
+    include_intake_key = "false"
   }
 }
 
 locals {
-  effective_datadog_api_key = (
-    var.authentication_mode == "wif" && var.datadog_api_key == ""
-    ? data.external.datadog_wif[0].result.api_key
-    : var.datadog_api_key
-  )
   restapi_auth_headers = (
     var.authentication_mode == "wif"
     ? {
