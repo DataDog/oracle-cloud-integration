@@ -231,7 +231,7 @@ module "kms" {
   source                        = "./modules/kms"
   count                         = local.is_current_region_home_region ? 1 : 0
   compartment_id                = module.compartment.id
-  datadog_api_key               = var.datadog_api_key
+  datadog_api_key               = local.effective_datadog_api_key
   existing_home_region_vault_id = var.existing_home_region_vault_id
   tags                          = local.tags
   defined_tags                  = local.defined_tags
@@ -278,7 +278,7 @@ module "integration" {
     restapi = restapi
   }
   count                           = local.is_current_region_home_region ? 1 : 0
-  datadog_api_key                 = var.datadog_api_key
+  datadog_api_key                 = local.effective_datadog_api_key
   datadog_app_key                 = var.datadog_app_key
   datadog_site                    = var.datadog_site
   home_region                     = local.home_region_name
