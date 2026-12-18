@@ -26,15 +26,32 @@ variable "current_user_ocid" {
 #         Datadog Variables
 #*************************************
 
+variable "authentication_mode" {
+  type        = string
+  description = "Authentication mode for Datadog API calls: 'api_keys' (default) or 'wif' (OCI Identity Domain -> Datadog Custom OIDC)."
+  default     = "api_keys"
+  validation {
+    condition     = contains(["api_keys", "wif"], var.authentication_mode)
+    error_message = "authentication_mode must be 'api_keys' or 'wif'."
+  }
+}
+
+variable "oci_identity_domain_url" {
+  type        = string
+  description = "HTTPS URL of the OCI Identity Domain configured with a dd_org_uuid custom claim and registered as a Datadog Custom OIDC provider (required when authentication_mode = 'wif')."
+  default     = ""
+}
+
 variable "datadog_api_key" {
   type        = string
-  description = "The API key for sending message to datadog endpoints"
+  description = "The API key stored in OCI Vault for forwarder intake (until OCI forwarder functions adopt native WIF-I)."
   sensitive   = true
 }
 
 variable "datadog_app_key" {
   type        = string
-  description = "The APP key for establishing integration with Datadog"
+  description = "The APP key for establishing integration with Datadog (required when authentication_mode = 'api_keys'; unused in 'wif' mode)."
+  default     = ""
   sensitive   = true
 }
 
