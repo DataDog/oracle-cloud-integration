@@ -4,7 +4,8 @@ locals {
   datadog_client_id = "terraform-advanced-onboarding"
 
   tags = {
-    ownedby = "datadog"
+    ownedby                   = "datadog"
+    datadog_cloud_integration = "oci"
   }
 
   # Detect the OCI realm from the tenancy OCID prefix. This drives realm-specific
