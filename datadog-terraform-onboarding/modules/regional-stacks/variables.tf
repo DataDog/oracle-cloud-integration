@@ -28,8 +28,8 @@ variable "tags" {
   type        = map(string)
   description = "A map of tags to assign to the resource"
   default = {
-    ownedby                     = "datadog"
-    datadog_integration_managed = "true"
+    ownedby                   = "datadog"
+    datadog_cloud_integration = "oci"
   }
 }
 
